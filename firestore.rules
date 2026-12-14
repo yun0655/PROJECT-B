@@ -1,0 +1,70 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function ownerPath(caseId) {
+      return /databases/$(database)/documents/caseOwners/$(request.auth.uid)/cases/$(caseId);
+    }
+
+    function casePath(caseId) {
+      return /databases/$(database)/documents/cases/$(caseId);
+    }
+
+    function validPayload(data) {
+      return data.keys().hasAll([
+          "title", "description", "category", "location", "department",
+          "impact", "occurredAt", "visibility", "status", "createdAt"
+        ])
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 80
+        && data.description is string && data.description.size() >= 20 && data.description.size() <= 5000
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 80
+        && data.location is string && data.location.size() > 0 && data.location.size() <= 160
+        && data.department is string && data.department.size() <= 80
+        && data.impact is string && data.impact.size() <= 40
+        && (data.occurredAt == null || data.occurredAt is string)
+        && data.visibility in ["public", "private"]
+        && data.status == "待處室受理"
+        && data.createdAt == request.time;
+    }
+
+    match /cases/{caseId} {
+      allow get, list: if resource.data.visibility == "public"
+        || (signedIn() && exists(ownerPath(caseId)));
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          "title", "description", "category", "location", "department",
+          "impact", "occurredAt", "visibility", "status", "createdAt"
+        ])
+        && validPayload(request.resource.data)
+        && existsAfter(ownerPath(caseId))
+        && getAfter(ownerPath(caseId)).data.uid == request.auth.uid
+        && getAfter(ownerPath(caseId)).data.caseId == caseId;
+      allow update, delete: if false;
+    }
+
+    match /caseOwners/{uid}/cases/{caseId} {
+      allow get, list: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          "title", "description", "category", "location", "department",
+          "impact", "occurredAt", "visibility", "status", "createdAt",
+          "uid", "caseId"
+        ])
+        && validPayload(request.resource.data)
+        && request.resource.data.uid == uid
+        && request.resource.data.caseId == caseId
+        && existsAfter(casePath(caseId))
+        && getAfter(casePath(caseId)).data.title == request.resource.data.title
+        && getAfter(casePath(caseId)).data.visibility == request.resource.data.visibility;
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

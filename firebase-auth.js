@@ -2,14 +2,14 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebas
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import { firebaseConfig } from "./firebase-config.js";
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
+export const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export let currentUser = null;
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: "select_account" });
 const loginButton = document.getElementById("loginButton");
 const authStatus = document.getElementById("authStatus");
 const userAvatar = document.getElementById("userAvatar");
-let currentUser = null;
 
 function initials(user) {
   return Array.from(user?.displayName?.trim() || "聲")[0] || "聲";
@@ -18,7 +18,7 @@ function initials(user) {
 function showError(error) {
   const messages = {
     "auth/unauthorized-domain": "這個網站尚未列入 Firebase 授權網域。",
-    "auth/operation-not-allowed": "Google 登入尚未在 Firebase 啟用，請完成支援信箱設定。",
+    "auth/operation-not-allowed": "Google 登入尚未在 Firebase 啟用。",
     "auth/popup-blocked": "瀏覽器封鎖了登入視窗，請允許此網站開啟彈出視窗後重試。",
     "auth/popup-closed-by-user": "登入視窗已關閉，尚未登入。",
     "auth/cancelled-popup-request": "登入程序已取消，請再試一次。"
