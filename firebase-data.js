@@ -3,6 +3,7 @@ import {
   query, where, orderBy, limit, onSnapshot
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { auth, app } from "./firebase-auth.js";
+import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 
 const db = getFirestore(app);
 const caseForm = document.getElementById("caseForm");
