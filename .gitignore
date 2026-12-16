@@ -1,4 +1,0 @@
-functions/node_modules/
-functions/.env*
-functions/*.log
-npm-debug.log*

@@ -1,19 +1,9 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, updateDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { initializeAppCheck, ReCaptchaV3Provider } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app-check.js";
-import { firebaseConfig, appCheckSiteKey } from "./firebase-config.js";
+import { firebaseConfig } from "./firebase-config.js";
 
 export const app = initializeApp(firebaseConfig);
-export const appCheckConfigured = Boolean(appCheckSiteKey);
-if (appCheckConfigured) {
-  initializeAppCheck(app, {
-    provider: new ReCaptchaV3Provider(appCheckSiteKey),
-    isTokenAutoRefreshEnabled: true
-  });
-}
 export const auth = getAuth(app);
-const db = getFirestore(app);
 export let currentUser = null;
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: "select_account" });
@@ -62,29 +52,9 @@ onAuthStateChanged(auth, user => {
     userAvatar.textContent = initials(user);
     userAvatar.title = "已使用 Google 帳號登入";
     authStatus.textContent = "已登入";
-    void savePrivateProfile(user);
   } else {
     userAvatar.textContent = "聲";
     userAvatar.removeAttribute("title");
     authStatus.textContent = "尚未登入";
   }
 });
-
-async function savePrivateProfile(user) {
-  const ref = doc(db, "profiles", user.uid);
-  const profile = {
-    uid: user.uid,
-    email: user.email || "",
-    displayName: (user.displayName || "").slice(0, 100)
-  };
-  try {
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      await updateDoc(ref, { email: profile.email, displayName: profile.displayName, updatedAt: serverTimestamp() });
-    } else {
-      await setDoc(ref, { ...profile, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-    }
-  } catch (error) {
-    console.error("Private profile sync failed:", error.code);
-  }
-}
