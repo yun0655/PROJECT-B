@@ -1,19 +1,40 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() {
-      return request.auth != null;
+    function signedIn() { return request.auth != null; }
+    function profilePath(uid) {
+      return /databases/$(database)/documents/profiles/$(uid);
     }
-
-    function ownerPath(caseId) {
-      return /databases/$(database)/documents/caseOwners/$(request.auth.uid)/cases/$(caseId);
+    function staffPath(uid) {
+      return /databases/$(database)/documents/staffAccess/$(uid);
     }
-
-    function casePath(caseId) {
+    function issuePath(caseId) {
       return /databases/$(database)/documents/cases/$(caseId);
     }
-
-    function validPayload(data) {
+    function privateCasePath(caseId) {
+      return /databases/$(database)/documents/privateCases/$(caseId);
+    }
+    function isAdmin() {
+      return signedIn() && exists(staffPath(request.auth.uid))
+        && get(staffPath(request.auth.uid)).data.role == "admin";
+    }
+    function canHandle(department) {
+      return isAdmin() || (signedIn()
+        && exists(staffPath(request.auth.uid))
+        && get(staffPath(request.auth.uid)).data.role == "staff"
+        && department in get(staffPath(request.auth.uid)).data.departments);
+    }
+    function isOwner(caseId) {
+      return signedIn() && exists(privateCasePath(caseId))
+        && get(privateCasePath(caseId)).data.uid == request.auth.uid;
+    }
+    function validDepartment(department) {
+      return department in ["", "總務處", "學務處", "教務處", "環安中心", "圖書館", "電算中心", "其他／不確定"];
+    }
+    function validStatus(status) {
+      return status in ["待處室受理", "處理中", "等待學校回覆", "待廠商施工", "複查中", "已處理", "已結案"];
+    }
+    function validCase(data) {
       return data.keys().hasAll([
           "title", "description", "category", "location", "department",
           "impact", "occurredAt", "visibility", "status", "createdAt"
@@ -22,45 +43,151 @@ service cloud.firestore {
         && data.description is string && data.description.size() >= 20 && data.description.size() <= 5000
         && data.category is string && data.category.size() > 0 && data.category.size() <= 80
         && data.location is string && data.location.size() > 0 && data.location.size() <= 160
-        && data.department is string && data.department.size() <= 80
-        && data.impact is string && data.impact.size() <= 40
+        && validDepartment(data.department)
+        && data.impact in ["一般影響", "影響通行或日常使用", "有安全疑慮"]
         && (data.occurredAt == null || data.occurredAt is string)
         && data.visibility in ["public", "private"]
         && data.status == "待處室受理"
         && data.createdAt == request.time;
     }
+    function validStaffGrant(data) {
+      return data.keys().hasOnly(["role", "departments", "email", "updatedAt"])
+        && data.role == "staff"
+        && data.email is string && data.email.size() > 3 && data.email.size() <= 254
+        && data.departments is list && data.departments.size() > 0 && data.departments.size() <= 7
+        && data.departments.hasOnly(["總務處", "學務處", "教務處", "環安中心", "圖書館", "電算中心", "其他／不確定"])
+        && data.updatedAt == request.time;
+    }
+    function validProgress(data, caseId) {
+      return data.keys().hasOnly(["status", "note", "expectedAt", "department", "authorRole", "createdAt"])
+        && validStatus(data.status)
+        && data.note is string && data.note.size() >= 5 && data.note.size() <= 1500
+        && (data.expectedAt == null || (data.expectedAt is string && data.expectedAt.size() <= 100))
+        && data.department == get(issuePath(caseId)).data.department
+        && data.authorRole == "校方處室"
+        && data.createdAt == request.time
+        && canHandle(data.department)
+        && getAfter(issuePath(caseId)).data.status == data.status
+        && getAfter(issuePath(caseId)).data.latestProgress == data.note;
+    }
+
+    match /profiles/{uid} {
+      allow get, list: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(["uid", "email", "displayName", "createdAt", "updatedAt"])
+        && request.resource.data.uid == uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["email", "displayName", "updatedAt"])
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.displayName is string && request.resource.data.displayName.size() <= 100
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /staffAccess/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      // The first admin is inserted manually in Firebase Console.
+      // The website can only grant or remove staff, never create an admin.
+      allow create, update: if isAdmin()
+        && exists(profilePath(uid))
+        && get(profilePath(uid)).data.email == request.resource.data.email
+        && validStaffGrant(request.resource.data);
+      allow delete: if isAdmin() && resource.data.role == "staff";
+    }
 
     match /cases/{caseId} {
       allow get, list: if resource.data.visibility == "public"
-        || (signedIn() && exists(ownerPath(caseId)));
+        || isOwner(caseId)
+        || canHandle(resource.data.department);
       allow create: if signedIn()
+        && request.resource.data.keys().hasAll([
+          "title", "description", "category", "location", "department",
+          "impact", "occurredAt", "visibility", "status", "createdAt"
+        ])
         && request.resource.data.keys().hasOnly([
           "title", "description", "category", "location", "department",
           "impact", "occurredAt", "visibility", "status", "createdAt"
         ])
-        && validPayload(request.resource.data)
-        && existsAfter(ownerPath(caseId))
-        && getAfter(ownerPath(caseId)).data.uid == request.auth.uid
-        && getAfter(ownerPath(caseId)).data.caseId == caseId;
-      allow update, delete: if false;
+        && validCase(request.resource.data)
+        && existsAfter(privateCasePath(caseId))
+        && getAfter(privateCasePath(caseId)).data.uid == request.auth.uid
+        && getAfter(privateCasePath(caseId)).data.caseId == caseId;
+      allow update: if (canHandle(resource.data.department)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "latestProgress", "expectedAt", "updatedAt"])
+          && validStatus(request.resource.data.status)
+          && request.resource.data.latestProgress is string
+          && request.resource.data.latestProgress.size() >= 5
+          && request.resource.data.latestProgress.size() <= 1500
+          && (request.resource.data.expectedAt == null || (request.resource.data.expectedAt is string && request.resource.data.expectedAt.size() <= 100))
+          && request.resource.data.updatedAt == request.time)
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["department", "updatedAt"])
+          && validDepartment(request.resource.data.department)
+          && request.resource.data.updatedAt == request.time);
+      allow delete: if false;
+
+      match /progress/{progressId} {
+        allow get, list: if get(issuePath(caseId)).data.visibility == "public"
+          || isOwner(caseId)
+          || canHandle(get(issuePath(caseId)).data.department);
+        allow create: if validProgress(request.resource.data, caseId);
+        allow update, delete: if false;
+      }
     }
 
-    match /caseOwners/{uid}/cases/{caseId} {
-      allow get, list: if signedIn() && request.auth.uid == uid;
+    match /privateCases/{caseId} {
+      // Students can read their own records; staff can update status without
+      // reading the private owner document or learning the owner's UID/email.
+      allow get, list: if signedIn() && resource.data.uid == request.auth.uid;
       allow create: if signedIn()
-        && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly([
-          "title", "description", "category", "location", "department",
-          "impact", "occurredAt", "visibility", "status", "createdAt",
-          "uid", "caseId"
+        && request.resource.data.keys().hasAll([
+          "title", "description", "category", "location", "department", "impact",
+          "occurredAt", "visibility", "status", "createdAt", "uid", "caseId"
         ])
-        && validPayload(request.resource.data)
-        && request.resource.data.uid == uid
+        && request.resource.data.keys().hasOnly([
+          "title", "description", "category", "location", "department", "impact",
+          "occurredAt", "visibility", "status", "createdAt", "uid", "caseId"
+        ])
+        && validCase(request.resource.data)
+        && request.resource.data.uid == request.auth.uid
         && request.resource.data.caseId == caseId
-        && existsAfter(casePath(caseId))
-        && getAfter(casePath(caseId)).data.title == request.resource.data.title
-        && getAfter(casePath(caseId)).data.visibility == request.resource.data.visibility;
-      allow update, delete: if false;
+        && existsAfter(issuePath(caseId))
+        && getAfter(issuePath(caseId)).data.title == request.resource.data.title;
+      allow update: if (canHandle(get(issuePath(caseId)).data.department)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "latestProgress", "expectedAt", "updatedAt"])
+          && getAfter(issuePath(caseId)).data.status == request.resource.data.status
+          && getAfter(issuePath(caseId)).data.latestProgress == request.resource.data.latestProgress
+          && request.resource.data.updatedAt == request.time)
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["department", "updatedAt"])
+          && validDepartment(request.resource.data.department)
+          && getAfter(issuePath(caseId)).data.department == request.resource.data.department
+          && request.resource.data.updatedAt == request.time);
+      allow delete: if false;
+
+    }
+
+    match /caseNotifications/{caseId}/updates/{notificationId} {
+      allow get, list: if isOwner(caseId);
+      allow create: if canHandle(get(issuePath(caseId)).data.department)
+        && request.resource.data.keys().hasOnly(["caseId", "status", "message", "read", "createdAt"])
+        && request.resource.data.caseId == caseId
+        && validStatus(request.resource.data.status)
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 5
+        && request.resource.data.message.size() <= 1500
+        && request.resource.data.read == false
+        && request.resource.data.createdAt == request.time
+        && getAfter(/databases/$(database)/documents/cases/$(caseId)/progress/$(notificationId)).data.note == request.resource.data.message;
+      allow update: if isOwner(caseId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["read"])
+        && request.resource.data.read == true;
+      allow delete: if false;
     }
 
     match /{document=**} {
